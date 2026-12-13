@@ -23,8 +23,10 @@ process.stdin.on('end', () => {
     text = 'learned';
   } else if (agent === 'reviewer') {
     // 'REJECT' in the original request: reject the first review, approve once the user's answer is passed along
-    text = msg.includes('REJECT') && !msg.includes('[사용자 확인 답변]') ? 'needs the user answer first\n[검토결과: 반려]' : 'approved (conditional)\n[검토결과: 승인]';
+    // 'REVISE2' as well: the rejection asks for a v2, which Amy writes before asking the user
+    text = msg.includes('REJECT') && !msg.includes('[사용자 확인 답변]') ? (msg.includes('REVISE2') ? 'MAKE-V2 ' : '') + 'needs the user answer first\n[검토결과: 반려]' : 'approved (conditional)\n[검토결과: 승인]';
   } else if (msg.includes('제임스가 다음과 같이')) {
+    if (msg.includes('MAKE-V2')) fs.writeFileSync(path.join(out, 'FAR_x_FY2025-v2.xlsx'), 'V2-bytes');
     text = 'asking the user\n[확인필요]';
   } else if (msg.includes('WRITE')) {
     fs.mkdirSync(out, { recursive: true });
@@ -55,6 +57,15 @@ process.stdin.on('end', () => {
       text = 'final made';
     }
   }
+  const resultLine = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, total_cost_usd: 0, usage: {} }) + '\n';
+  if (agent === 'reviewer' && msg.includes('SPLIT')) {
+    // 'SPLIT' in the request: write the reply in two pieces cut inside a Korean character (3 UTF-8 bytes), so the
+    // app receives two chunks and must not turn the cut character into U+FFFD.
+    const buf = Buffer.from(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: '한글 검토 완료\n[검토결과: 승인]' }] } }) + '\n');
+    const cut = buf.indexOf(Buffer.from('검토결과')) + 1;
+    process.stdout.write(buf.subarray(0, cut), () => setTimeout(() => process.stdout.write(Buffer.concat([buf.subarray(cut), Buffer.from(resultLine)])), 300));
+    return;
+  }
   console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } }));
-  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, total_cost_usd: 0, usage: {} }));
+  process.stdout.write(resultLine);
 });

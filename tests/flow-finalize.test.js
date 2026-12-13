@@ -12,7 +12,8 @@ const APP = path.join(__dirname, '..', 'app');
 const FAKE = path.join(__dirname, 'fixtures', 'fake-claude');
 const skip = process.platform !== 'win32' ? 'needs claude.cmd (Windows)' : false;
 
-async function run(label, answers, first = 'WRITE 정산표 만들어줘') {
+// peek(root, texts): optional extra checks on the temp folder and the SSE replies before they are removed
+async function run(label, answers, first = 'WRITE 정산표 만들어줘', peek) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-' + label + '-'));
   fs.mkdirSync(path.join(root, 'app'));
   for (const f of ['server.js', 'finalize-check.js', 'playbook-history.js']) fs.copyFileSync(path.join(APP, f), path.join(root, 'app', f));
@@ -28,6 +29,7 @@ async function run(label, answers, first = 'WRITE 정산표 만들어줘') {
     const texts = [await post(first)];
     for (const a of answers) texts.push(await post('확인 질문 답변: 승인합니다 ' + a));
     const calls = fs.readFileSync(path.join(root, 'calls.log'), 'utf8').trim().split('\n').map((c) => (c === 'executor' ? 'A' : 'J')).join('');
+    if (peek) peek(root, texts);
     return { calls, skipped: texts.some((t) => t.includes('제임스 재검토는 생략')) };
   } finally {
     // wait for the server to exit before removing the directory it runs in (Windows keeps it locked until then)
@@ -54,4 +56,28 @@ test('Amy asks one more question first, then the exact copy arrives: still no re
 
 test('James rejected, the user answers in two steps, then no file changes: James still re-reviews', { skip }, async () => {
   assert.deepStrictEqual(await run('resume', ['SCEN=ASKAGAIN', 'SCEN=PLAIN'], 'WRITE REJECT 정산표 만들어줘'), { calls: 'AJAAAJA', skipped: false });
+});
+
+test('a Korean character cut across two output chunks stays intact, so James\'s verdict is still read', { skip }, async () => {
+  const r = await run('split', [], 'WRITE SPLIT 정산표 만들어줘', (root, texts) => {
+    assert.ok(!texts[0].includes('\uFFFD'), 'no replacement character in the replies');
+    assert.ok(texts[0].includes('[검토결과: 승인]'));
+    // the review request names the file Amy changed in this turn
+    assert.ok(fs.readFileSync(path.join(root, 'last-reviewer.txt'), 'utf8').includes('[직전 검토 이후 바뀐 산출물 파일: outputs/co/FAR_x_FY2025-v1.xlsx]'));
+  });
+  assert.deepStrictEqual(r, { calls: 'AJA', skipped: false }); // approved -> Amy is asked to finalize
+});
+
+test('re-review after the user\'s answer with no file change: the review request says no file changed', { skip }, async () => {
+  const r = await run('nochange', ['SCEN=PLAIN'], 'WRITE REJECT 정산표 만들어줘', (root) => {
+    assert.ok(fs.readFileSync(path.join(root, 'last-reviewer.txt'), 'utf8').includes('[직전 검토 이후 바뀐 산출물 파일: 없음]'));
+  });
+  assert.deepStrictEqual(r, { calls: 'AJAAJA', skipped: false });
+});
+
+test('Amy writes v2 while answering a rejection, asks the user, then changes nothing: the re-review still names v2', { skip }, async () => {
+  const r = await run('revise2', ['SCEN=PLAIN'], 'WRITE REJECT REVISE2 정산표 만들어줘', (root) => {
+    assert.ok(fs.readFileSync(path.join(root, 'last-reviewer.txt'), 'utf8').includes('[직전 검토 이후 바뀐 산출물 파일: outputs/co/FAR_x_FY2025-v2.xlsx]'));
+  });
+  assert.deepStrictEqual(r, { calls: 'AJAAJA', skipped: false });
 });
