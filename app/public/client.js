@@ -788,6 +788,45 @@ function fileButton(label, rel, mode) {
   b.addEventListener('click', () => openPath(rel, mode));
   return b;
 }
+/* 수정본 올리기: 사용자가 이 산출물을 직접 고쳐서 저장한 파일을 올리면 에이미가 차이를 비교해,
+   확인받은 규칙만 업무 기억(playbooks/)에 쌓는다. 서버가 만든 학습 요청 메시지를 그대로 에이미에게 보낸다. */
+function reviseButton(f) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'ft-btn';
+  b.textContent = '✏️ 수정본 올리기';
+  b.title = '이 산출물을 직접 고쳐서 저장한 파일을 올리면, 에이미가 차이를 배워 다음 같은 업무에 반영합니다';
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.hidden = true;
+  input.addEventListener('change', () => {
+    const file = input.files && input.files[0];
+    input.value = '';
+    if (file) uploadRevision(f, file);
+  });
+  b.addEventListener('click', () => input.click());
+  const wrap = document.createElement('span'); // 입력칸을 버튼 안에 넣으면 input.click()이 버튼 클릭으로 되돌아온다
+  wrap.append(b, input);
+  return wrap;
+}
+
+async function uploadRevision(f, file) {
+  if (chatRunning) { addBubble('진행자', '⚠️ 작업이 진행 중입니다. 끝난 뒤 다시 올려 주세요.'); return; }
+  const fd = new FormData();
+  fd.append('target', f.rel); // 파일보다 먼저 붙인다
+  fd.append('file', file);
+  try {
+    const res = await fetch('/api/revision', { method: 'POST', body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) { addBubble('진행자', '⚠️ ' + (data.error || '수정본을 올리지 못했습니다.')); return; }
+    filesTrayEl.hidden = true;
+    addBubble('나', `✏️ "${f.name}"을 직접 고친 수정본을 올렸습니다. (${file.name})\n에이미가 차이를 비교해 앞으로 반영할 규칙을 먼저 확인받습니다.`);
+    runChat(data.message);
+  } catch (err) {
+    addBubble('진행자', '⚠️ 수정본을 올리지 못했습니다: ' + err.message);
+  }
+}
+
 async function renderFilesTray(sinceMs) {
   let data;
   try {
@@ -846,7 +885,7 @@ async function renderFilesTray(sinceMs) {
     info.append(badge, name, meta);
     const acts = document.createElement('div');
     acts.className = 'ft-acts';
-    acts.append(fileButton('열기', f.rel, 'file'), fileButton('폴더', f.rel, 'folder'));
+    acts.append(fileButton('열기', f.rel, 'file'), fileButton('폴더', f.rel, 'folder'), reviseButton(f));
     row.append(info, acts);
     filesTrayEl.appendChild(row);
     if (f.review && f.review.length) {
@@ -881,6 +920,95 @@ async function renderFilesTray(sinceMs) {
 filesBtnEl.addEventListener('click', () => {
   if (!filesTrayEl.hidden) { filesTrayEl.hidden = true; return; }
   renderFilesTray(0);
+});
+
+/* =========================================================
+   업무 기억 트레이 — 에이미가 배운 업무별 규칙을 보고(열기) 지운다(_history/_deleted/로 옮김)
+   ========================================================= */
+const playbookTrayEl = document.getElementById('playbook-tray');
+const playbookBtnEl = document.getElementById('playbook-btn');
+
+async function renderPlaybookTray() {
+  let data;
+  try {
+    data = await (await fetch('/api/playbooks')).json();
+  } catch (err) {
+    addBubble('진행자', '⚠️ 업무 기억 목록을 불러오지 못했습니다.');
+    return;
+  }
+  playbookTrayEl.textContent = '';
+  const head = document.createElement('div');
+  head.className = 'ft-head';
+  const title = document.createElement('strong');
+  title.textContent = '업무 기억';
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'qp-close';
+  close.textContent = '닫기';
+  close.addEventListener('click', () => { playbookTrayEl.hidden = true; });
+  head.append(title, close);
+  playbookTrayEl.appendChild(head);
+  const hint = document.createElement('div');
+  hint.className = 'ft-empty';
+  hint.textContent = '에이미가 업무별로 배운 규칙입니다. 산출물 목록의 "수정본 올리기"로 쌓입니다. 파일을 직접 고쳤다면 🔄 새 작업을 눌러 에이미의 대화 기억도 비워 주세요.';
+  playbookTrayEl.appendChild(hint);
+  if (!data.playbooks.length) {
+    const empty = document.createElement('div');
+    empty.className = 'ft-empty';
+    empty.textContent = '아직 쌓인 업무 기억이 없습니다.';
+    playbookTrayEl.appendChild(empty);
+  }
+  for (const p of data.playbooks) {
+    const row = document.createElement('div');
+    row.className = 'ft-row';
+    const info = document.createElement('div');
+    info.className = 'ft-info';
+    const badge = document.createElement('span');
+    badge.className = 'ft-badge' + (p.rules ? ' final' : '');
+    badge.textContent = p.rules ? '확정 규칙 ' + p.rules + '개' : '미확인(확정 규칙 없음)';
+    const name = document.createElement('span');
+    name.className = 'ft-name';
+    name.textContent = p.name;
+    const meta = document.createElement('span');
+    meta.className = 'ft-meta';
+    meta.textContent = (p.apply ? p.apply + ' · ' : '') + '정답 예시 ' + p.golden + '개' + (p.mtime ? ' · ' + fmtTime(p.mtime) : '');
+    info.append(badge, name, meta);
+    const acts = document.createElement('div');
+    acts.className = 'ft-acts';
+    const rel = 'playbooks/' + p.name;
+    if (p.hasPlaybook) acts.appendChild(fileButton('열기', rel + '/playbook.md', 'file'));
+    acts.appendChild(fileButton('폴더', rel, 'folder'));
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'ft-btn';
+    del.textContent = '삭제';
+    del.addEventListener('click', () => deletePlaybook(p.name));
+    acts.appendChild(del);
+    row.append(info, acts);
+    playbookTrayEl.appendChild(row);
+  }
+  playbookTrayEl.hidden = false;
+}
+
+async function deletePlaybook(name) {
+  if (!window.confirm(`"${name}" 업무 기억을 지울까요?\n파일은 playbooks/_history/_deleted/ 로 옮겨 두므로 필요하면 되돌릴 수 있습니다.\n에이미·제임스의 대화 기억도 새로 시작합니다.`)) return;
+  try {
+    const res = await fetch('/api/playbook/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) { addBubble('진행자', '⚠️ ' + (data.error || '지우지 못했습니다.')); return; }
+    addBubble('진행자', `🗑 "${name}" 업무 기억을 지웠습니다(${data.kept}로 옮김). 에이미·제임스의 대화 기억도 새로 시작했습니다.`);
+    renderPlaybookTray();
+  } catch (err) {
+    addBubble('진행자', '⚠️ 서버에 연결하지 못했습니다.');
+  }
+}
+playbookBtnEl.addEventListener('click', () => {
+  if (!playbookTrayEl.hidden) { playbookTrayEl.hidden = true; return; }
+  renderPlaybookTray();
 });
 
 async function refreshTrayAfterRun(startedAt) {
