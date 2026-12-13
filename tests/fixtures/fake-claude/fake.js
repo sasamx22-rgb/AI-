@@ -10,6 +10,7 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => { msg += d; });
 process.stdin.on('end', () => {
   fs.appendFileSync(path.join(root, 'calls.log'), agent + '\n');
+  fs.writeFileSync(path.join(root, 'last-' + agent + '.txt'), msg); // 마지막으로 받은 메시지(테스트가 앱이 붙인 알림을 확인한다)
   const f = (n) => path.join(out, 'FAR_x_FY2025-' + n);
   let text = 'reply';
   if (msg.includes('[수정본 학습]') && agent === 'executor') {

@@ -108,6 +108,14 @@ function uniquePath(dir, name) {
   for (let i = 2; fs.existsSync(candidate); i += 1) candidate = path.join(dir, base + ' (' + i + ')' + ext);
   return candidate;
 }
+// 업무 기억 목록 알림(모델 호출 없음): 요청 끝에 "이런 업무 기억이 있다"는 줄을 붙인다. 에이미가 playbooks/ 를 직접 찾아보는 것에
+// 맡기면 건너뛰는 일이 실측에서 나왔다(첫 초안에서 규칙을 못 보고 반려당함). 알림은 이름과 "적용:" 줄만 담고 규칙 내용은 담지 않는다.
+function playbookNotice() {
+  const list = listPlaybooks().filter((p) => p.hasPlaybook);
+  if (!list.length) return '';
+  return '[업무 기억: ' + list.map((p) => `playbooks/${p.name}/playbook.md (적용: ${p.apply || '미기재'})`).join(' / ') +
+    ' — 이 요청이 해당 업무이면 먼저 읽고 따르세요]';
+}
 function takeUploadNotice() {
   if (!pendingUploads.length) return '';
   const list = pendingUploads.map((n) => 'inputs/' + n).join(', ');
@@ -274,7 +282,8 @@ function buildReviewPrompt(userMessage, { lastAmyText, reviewOnly } = {}) {
     `사용자 요청: "${userMessage}"\n\n` +
     intro +
     'outputs/ 폴더의 최신 산출물(그리고 필요하면 inputs/ 원본)을 검토해주세요. ' +
-    '검토 결과의 마지막 줄은 [검토결과: 승인] 또는 [검토결과: 반려] 중 하나여야 합니다.'
+    '검토 결과의 마지막 줄은 [검토결과: 승인] 또는 [검토결과: 반려] 중 하나여야 합니다.' +
+    (playbookNotice() ? '\n' + playbookNotice() : '')
   );
 }
 
@@ -524,7 +533,8 @@ async function handleUserMessage(userMessage, send, setActiveChild) {
   pendingConfirm = null; // 에이미에게 말을 걸면(사용자 답변 또는 자동 진행) 이전 확인 대기는 끝난다.
   const before = snapshotOutputs();
   send('phase', { agent: 'amy', stage: 'write', round: 0 });
-  const result = await runTurn('amy', (autoProceed ? '' : takeUploadNotice()) + userMessage, send, setActiveChild);
+  const notice = autoProceed ? '' : playbookNotice();
+  const result = await runTurn('amy', (autoProceed ? '' : takeUploadNotice()) + userMessage + (notice ? '\n\n' + notice : ''), send, setActiveChild);
   if (result.failed) return; // 실행 자체가 실패했으면 여기서 멈춘다 (자동 진행 금지).
 
   if (needsUserConfirm(result.text)) {

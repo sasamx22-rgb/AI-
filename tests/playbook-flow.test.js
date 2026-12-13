@@ -102,6 +102,22 @@ test('Amy changing a playbook file keeps the previous version in playbooks/_hist
   });
 });
 
+test('the app appends the existing playbooks to Amy\'s and James\'s requests (and nothing when there are none)', { skip }, async () => {
+  await withServer(async (s) => {
+    const last = (a) => fs.readFileSync(path.join(s.root, 'last-' + a + '.txt'), 'utf8');
+    await s.chat('일반 요청');
+    assert.ok(!last('executor').includes('[업무 기억:')); // no playbooks yet
+    await s.chat('[수정본 학습] PB=rule'); // the fake creates playbooks/업무A
+    await s.chat('질문 하나'); // no file change -> Amy only
+    assert.ok(last('executor').includes('[업무 기억: playbooks/업무A/playbook.md (적용: 가상 업무)'));
+    assert.ok(last('executor').startsWith('질문 하나')); // the user's text stays first
+    await s.chat('WRITE 일반 요청'); // changes outputs -> Amy, then James (the last Amy call is then the finalize prompt)
+    assert.ok(last('reviewer').startsWith('[자동 검토 요청]')); // the tag James relies on stays first
+    assert.ok(last('reviewer').includes('[업무 기억: playbooks/업무A/playbook.md'));
+    assert.ok(!last('executor').includes('rule')); // only name + apply line, not the rule text
+  });
+});
+
 test('playbook list shows apply line and confirmed-rule count; delete moves it to _history/_deleted and refuses bad names', { skip }, async () => {
   await withServer(async (s) => {
     await s.chat('[수정본 학습] PB=rule');
