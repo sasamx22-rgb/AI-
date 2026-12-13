@@ -286,8 +286,11 @@ function snapshotOutputs(dir = OUTPUTS_DIR, base = OUTPUTS_DIR, map = {}) {
       try {
         map[rel] = crypto.createHash('sha1').update(fs.readFileSync(full)).digest('hex');
       } catch (e) {
-        const stat = fs.statSync(full);
-        map[rel] = `${stat.size}:${stat.mtimeMs}`;
+        // 읽는 사이에 사라진 파일(엑셀 잠금 파일 ~$ 등)은 stat도 실패한다. 이때는 없는 파일로 보고 건너뛴다(작업 전체를 멈추지 않는다).
+        try {
+          const stat = fs.statSync(full);
+          map[rel] = `${stat.size}:${stat.mtimeMs}`;
+        } catch (err) { /* 사라진 파일 */ }
       }
     }
   }
@@ -647,15 +650,17 @@ async function handleUserMessage(userMessage, send, setActiveChild) {
     }
     console.log(`[#${run.req}] 승인 뒤 최종화 확인 통과 못함(${fin.code}) -> 제임스 재검토`);
   }
-  if (!outputsChanged(before, afterSnapshot)) return; // 산출물이 안 바뀌었으면(질문/설명 등) 에이미 단독 응답으로 종료.
+  // 비교 기준: 승인 뒤 확인 답변이면 승인 시점(직전 검토), 확인 질문을 거쳤으면 그 질문 턴이 시작된 시점, 아니면 이번 턴 시작.
+  // 질문 턴에서 쓴 파일은 그 턴에 검토로 넘어가지 않았으므로, 답변 턴에 파일이 안 바뀌었어도 제임스가 검토해야 한다.
+  const base = approvedCtx ? approvedCtx.snapshot : (since || before);
+  if (!outputsChanged(base, afterSnapshot)) return; // 산출물이 안 바뀌었으면(질문/설명 등) 에이미 단독 응답으로 종료.
 
   send('message', {
     speaker: '진행자',
     text: '에이미가 outputs/ 산출물을 변경했습니다. 제임스에게 자동으로 검토를 넘깁니다.',
   });
   pendingRejectionRounds = 0;
-  // 승인 뒤 확인 답변이면 승인 시점(직전 검토)부터, 확인 질문을 거쳤으면 그 질문 턴 시작부터의 변경을 알린다.
-  await runReviewLoop(userMessage, send, setActiveChild, undefined, changedOutputs(approvedCtx ? approvedCtx.snapshot : (since || before), afterSnapshot));
+  await runReviewLoop(userMessage, send, setActiveChild, undefined, changedOutputs(base, afterSnapshot));
 }
 
 // 에이미의 최신 작업을 제임스가 검토하고, 반려면 에이미가 반영/반박한

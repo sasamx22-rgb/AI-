@@ -88,3 +88,10 @@ test('Amy writes v1 and asks first, then writes v2 after the answer: the review 
   });
   assert.deepStrictEqual(r, { calls: 'AAJA', skipped: false });
 });
+
+test('Amy writes v1 and asks first, the answer changes nothing: James still reviews v1', { skip }, async () => {
+  const r = await run('askfirst-plain', ['SCEN=PLAIN'], 'WRITE ASKFIRST 정산표 만들어줘', (root) => {
+    assert.ok(fs.readFileSync(path.join(root, 'last-reviewer.txt'), 'utf8').includes('[직전 검토 이후 바뀐 산출물 파일: outputs/co/FAR_x_FY2025-v1.xlsx]'));
+  });
+  assert.deepStrictEqual(r, { calls: 'AAJA', skipped: false });
+});
