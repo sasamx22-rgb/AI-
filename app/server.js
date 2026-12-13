@@ -295,11 +295,26 @@ function snapshotOutputs(dir = OUTPUTS_DIR, base = OUTPUTS_DIR, map = {}) {
 }
 
 function outputsChanged(before, after) {
-  const names = new Set([...Object.keys(before), ...Object.keys(after)]);
-  for (const name of names) {
-    if (before[name] !== after[name]) return true;
+  return changedOutputs(before, after).length > 0;
+}
+
+// 두 스냅샷 사이에 바뀐(생김·수정·삭제) 산출물: [{ rel: 'outputs/...', deleted }]. 제임스 검토 요청에 실어
+// 제임스가 outputs/를 뒤져 최신 파일을 찾는 턴을 줄인다.
+function changedOutputs(before, after) {
+  const out = [];
+  for (const name of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (before[name] !== after[name]) out.push({ rel: 'outputs/' + name.split(path.sep).join('/'), deleted: after[name] === undefined });
   }
-  return false;
+  return out.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+const MAX_CHANGED_LISTED = 20;
+function changedNotice(changed) {
+  if (!Array.isArray(changed)) return '';
+  if (!changed.length) return '[직전 검토 이후 바뀐 산출물 파일: 없음]';
+  const shown = changed.slice(0, MAX_CHANGED_LISTED).map((c) => c.rel + (c.deleted ? '(삭제됨)' : ''));
+  const more = changed.length > MAX_CHANGED_LISTED ? ` 외 ${changed.length - MAX_CHANGED_LISTED}개` : '';
+  return `[직전 검토 이후 바뀐 산출물 파일: ${shown.join(', ')}${more}] — 이 파일부터 확인하고, 필요하면 다른 파일도 확인하세요.`;
 }
 
 // 이름 없는 메시지는 LLM 호출 없이 규칙으로만 분류한다. "검토/리뷰/검증/점검"이 있고 작성·수정
@@ -312,16 +327,18 @@ function looksLikeReviewRequest(message) {
 }
 
 // 자동 검토 턴에만 제임스가 승인/반려 태그를 붙이도록 [자동 검토 요청] 표지를 단다.
-function buildReviewPrompt(userMessage, { lastAmyText, reviewOnly } = {}) {
+function buildReviewPrompt(userMessage, { lastAmyText, reviewOnly, changed } = {}) {
   let intro = '에이미가 방금 이 요청에 대해 작업했습니다.\n\n';
   if (reviewOnly) intro = '사용자가 기존 산출물의 검토를 요청했습니다.\n\n';
   if (lastAmyText) intro = `에이미가 직전 지적사항에 대해 다음과 같이 응답(수정/반박)했습니다:\n${lastAmyText}\n\n`;
+  const changedLine = changedNotice(changed);
   return (
     '[자동 검토 요청]\n' +
     `사용자 요청: "${userMessage}"\n\n` +
     intro +
     'outputs/ 폴더의 최신 산출물(그리고 필요하면 inputs/ 원본)을 검토해주세요. ' +
     '검토 결과의 마지막 줄은 [검토결과: 승인] 또는 [검토결과: 반려] 중 하나여야 합니다.' +
+    (changedLine ? '\n' + changedLine : '') +
     (playbookNotice() ? '\n' + playbookNotice() : '')
   );
 }
@@ -582,6 +599,7 @@ async function handleUserMessage(userMessage, send, setActiveChild) {
   run.route = autoProceed ? 'amy-auto' : (isLearn ? 'amy-learn' : (direct ? 'amy-direct' : 'amy'));
   const resume = pendingConfirm && pendingConfirm.resume ? pendingConfirm.resume : null; // 제임스 반려 뒤 사용자 확인을 기다리던 중이었나
   const approvedCtx = pendingConfirm && pendingConfirm.approved ? pendingConfirm.approved : null; // 제임스 승인 뒤 사용자 확인을 기다리던 중이었나
+  const since = pendingConfirm && pendingConfirm.since ? pendingConfirm.since : null; // 확인 질문을 한 턴이 시작될 때의 산출물 상태
   pendingConfirm = null; // 에이미에게 말을 걸면(사용자 답변 또는 자동 진행) 이전 확인 대기는 끝난다.
   const before = snapshotOutputs();
   send('phase', { agent: 'amy', stage: 'write', round: 0 });
@@ -598,7 +616,8 @@ async function handleUserMessage(userMessage, send, setActiveChild) {
       return;
     }
     // 확인이 한 번 더 이어져도(부분 답변 뒤 재질문) 제임스 승인/반려 뒤의 이어갈 상태를 잃지 않는다
-    pendingConfirm = { deadline: Date.now() + CONFIRM_WAIT_MS, approved: approvedCtx || undefined, resume: resume || undefined };
+    // since: 이 턴에서 쓴 파일도 사용자 답변 뒤 제임스에게 알리는 "직전 검토 이후 바뀐 파일" 목록에 들어가게 한다.
+    pendingConfirm = { deadline: Date.now() + CONFIRM_WAIT_MS, approved: approvedCtx || undefined, resume: resume || undefined, since: since || before };
     send('awaiting', { deadline: pendingConfirm.deadline, minutes: Math.round(CONFIRM_WAIT_MS / 60000) });
     return; // 확인이 끝나기 전에는 제임스 검토로 넘기지 않는다.
   }
@@ -614,7 +633,7 @@ async function handleUserMessage(userMessage, send, setActiveChild) {
     // 사용자 답을 에이미가 반영했으면 파일이 안 바뀌었어도(승인 항목 답 등) 제임스가 재검토한다.
     send('message', { speaker: '진행자', text: '사용자 답변을 반영했습니다. 제임스에게 재검토를 넘깁니다.' });
     // 제임스가 사용자의 답(미검증·미확인 항목 승인 등)을 근거로 재검토할 수 있게 원래 요청과 함께 넘긴다.
-    await runReviewLoop(resume.userMessage + '\n\n[사용자 확인 답변]\n' + userMessage, send, setActiveChild, result.text);
+    await runReviewLoop(resume.userMessage + '\n\n[사용자 확인 답변]\n' + userMessage, send, setActiveChild, result.text, changedOutputs(resume.since || before, snapshotOutputs()));
     return;
   }
   const afterSnapshot = snapshotOutputs();
@@ -635,7 +654,8 @@ async function handleUserMessage(userMessage, send, setActiveChild) {
     text: '에이미가 outputs/ 산출물을 변경했습니다. 제임스에게 자동으로 검토를 넘깁니다.',
   });
   pendingRejectionRounds = 0;
-  await runReviewLoop(userMessage, send, setActiveChild);
+  // 승인 뒤 확인 답변이면 승인 시점(직전 검토)부터, 확인 질문을 거쳤으면 그 질문 턴 시작부터의 변경을 알린다.
+  await runReviewLoop(userMessage, send, setActiveChild, undefined, changedOutputs(approvedCtx ? approvedCtx.snapshot : (since || before), afterSnapshot));
 }
 
 // 에이미의 최신 작업을 제임스가 검토하고, 반려면 에이미가 반영/반박한
@@ -644,9 +664,10 @@ async function handleUserMessage(userMessage, send, setActiveChild) {
 // lastAmyText는 직전 라운드에서 에이미가 한 말(반박 등)로, 다음 제임스
 // 호출에 그대로 실어 보낸다 — 이게 없으면 제임스가 에이미의 반박 내용을
 // 전혀 모른 채로 재검토하게 된다.
-async function runReviewLoop(userMessage, send, setActiveChild, lastAmyText) {
+// changed는 제임스의 직전 검토(없으면 이번 요청 시작) 이후 바뀐 산출물 목록(changedOutputs 결과)이다.
+async function runReviewLoop(userMessage, send, setActiveChild, lastAmyText, changed) {
   for (;;) {
-    const reviewPrompt = buildReviewPrompt(userMessage, { lastAmyText });
+    const reviewPrompt = buildReviewPrompt(userMessage, { lastAmyText, changed });
     send('phase', { agent: 'james', stage: 'review', round: pendingRejectionRounds, max: MAX_REJECTION_ROUNDS });
     const jamesResult = await runTurn('james', reviewPrompt, send, setActiveChild);
     if (jamesResult.failed) return; // 검토 프로세스 자체가 실패하면 절대 승인으로 넘어가지 않는다.
@@ -697,13 +718,15 @@ async function runReviewLoop(userMessage, send, setActiveChild, lastAmyText) {
       '제임스가 다음과 같이 검토·반려했습니다. 동의하는 부분은 반영하고, ' +
       '동의하지 않으면 근거를 들어 반박해주세요.\n\n' + jamesText;
     send('phase', { agent: 'amy', stage: 'revise', round: pendingRejectionRounds, max: MAX_REJECTION_ROUNDS });
+    const beforeRevise = snapshotOutputs();
     const amyResult = await runTurn('amy', rebutPrompt, send, setActiveChild);
     if (amyResult.failed) return;
     lastAmyText = amyResult.text;
+    changed = changedOutputs(beforeRevise, snapshotOutputs());
     // 에이미가 사용자 답이 필요하다고 멈췄으면(응답 마지막 줄 [확인필요]) 제임스에게 다시 넘기지 않는다.
     // 사용자가 답하면 에이미가 반영한 뒤 제임스 재검토로 이어진다(resume).
     if (needsUserConfirm(amyResult.text)) {
-      pendingConfirm = { deadline: Date.now() + CONFIRM_WAIT_MS, resume: { userMessage, lastAmyText } };
+      pendingConfirm = { deadline: Date.now() + CONFIRM_WAIT_MS, resume: { userMessage, lastAmyText, since: beforeRevise } };
       send('awaiting', { deadline: pendingConfirm.deadline, minutes: Math.round(CONFIRM_WAIT_MS / 60000) });
       return;
     }
@@ -833,15 +856,19 @@ function runTurnOnce(agentKey, message, send, setActiveChild, retried = false) {
       }
     };
 
+    // 조각마다 toString하면 조각 경계에 걸린 한글(3바이트)이 깨진다(예: "[검토결과: 승인]" 판독 실패).
+    // setEncoding을 쓰면 Node가 글자가 완성될 때까지 바이트를 모아 두었다가 넘긴다.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
-      buffer += chunk.toString('utf8');
+      buffer += chunk;
       const lines = buffer.split('\n');
       buffer = lines.pop();
       for (const line of lines) processLine(line);
     });
 
     child.stderr.on('data', (chunk) => {
-      stderrText += chunk.toString('utf8');
+      stderrText += chunk;
     });
 
     child.on('error', (err) => {
