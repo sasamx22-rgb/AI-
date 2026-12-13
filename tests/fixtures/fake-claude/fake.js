@@ -31,7 +31,8 @@ process.stdin.on('end', () => {
   } else if (msg.includes('WRITE')) {
     fs.mkdirSync(out, { recursive: true });
     fs.writeFileSync(f('v1.xlsx'), 'V1-bytes');
-    text = 'draft written';
+    // 'ASKFIRST': Amy writes the draft and then asks the user before any review
+    text = msg.includes('ASKFIRST') ? 'draft written, one question\n[확인필요]' : 'draft written';
   } else if (msg.includes('최종본을 만들어주세요')) {
     text = 'items need your approval\n[확인필요]';
   } else if (msg.includes('확인 질문 답변')) {
@@ -49,6 +50,10 @@ process.stdin.on('end', () => {
     if (msg.includes('SCEN=NORECORD')) {
       fs.copyFileSync(f('v1.xlsx'), f('final.xlsx'));
       text = 'final made';
+    }
+    if (msg.includes('SCEN=ADDV2')) {
+      fs.writeFileSync(f('v2.xlsx'), 'V2-bytes');
+      text = 'v2 written';
     }
     if (msg.includes('SCEN=NEWVER')) {
       fs.writeFileSync(f('v2.xlsx'), 'V2-bytes');

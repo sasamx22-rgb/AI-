@@ -331,13 +331,14 @@ function buildReviewPrompt(userMessage, { lastAmyText, reviewOnly, changed } = {
   let intro = '에이미가 방금 이 요청에 대해 작업했습니다.\n\n';
   if (reviewOnly) intro = '사용자가 기존 산출물의 검토를 요청했습니다.\n\n';
   if (lastAmyText) intro = `에이미가 직전 지적사항에 대해 다음과 같이 응답(수정/반박)했습니다:\n${lastAmyText}\n\n`;
+  const changedLine = changedNotice(changed);
   return (
     '[자동 검토 요청]\n' +
     `사용자 요청: "${userMessage}"\n\n` +
     intro +
     'outputs/ 폴더의 최신 산출물(그리고 필요하면 inputs/ 원본)을 검토해주세요. ' +
     '검토 결과의 마지막 줄은 [검토결과: 승인] 또는 [검토결과: 반려] 중 하나여야 합니다.' +
-    (changedNotice(changed) ? '\n' + changedNotice(changed) : '') +
+    (changedLine ? '\n' + changedLine : '') +
     (playbookNotice() ? '\n' + playbookNotice() : '')
   );
 }
@@ -598,6 +599,7 @@ async function handleUserMessage(userMessage, send, setActiveChild) {
   run.route = autoProceed ? 'amy-auto' : (isLearn ? 'amy-learn' : (direct ? 'amy-direct' : 'amy'));
   const resume = pendingConfirm && pendingConfirm.resume ? pendingConfirm.resume : null; // 제임스 반려 뒤 사용자 확인을 기다리던 중이었나
   const approvedCtx = pendingConfirm && pendingConfirm.approved ? pendingConfirm.approved : null; // 제임스 승인 뒤 사용자 확인을 기다리던 중이었나
+  const since = pendingConfirm && pendingConfirm.since ? pendingConfirm.since : null; // 확인 질문을 한 턴이 시작될 때의 산출물 상태
   pendingConfirm = null; // 에이미에게 말을 걸면(사용자 답변 또는 자동 진행) 이전 확인 대기는 끝난다.
   const before = snapshotOutputs();
   send('phase', { agent: 'amy', stage: 'write', round: 0 });
@@ -614,7 +616,8 @@ async function handleUserMessage(userMessage, send, setActiveChild) {
       return;
     }
     // 확인이 한 번 더 이어져도(부분 답변 뒤 재질문) 제임스 승인/반려 뒤의 이어갈 상태를 잃지 않는다
-    pendingConfirm = { deadline: Date.now() + CONFIRM_WAIT_MS, approved: approvedCtx || undefined, resume: resume || undefined };
+    // since: 이 턴에서 쓴 파일도 사용자 답변 뒤 제임스에게 알리는 "직전 검토 이후 바뀐 파일" 목록에 들어가게 한다.
+    pendingConfirm = { deadline: Date.now() + CONFIRM_WAIT_MS, approved: approvedCtx || undefined, resume: resume || undefined, since: since || before };
     send('awaiting', { deadline: pendingConfirm.deadline, minutes: Math.round(CONFIRM_WAIT_MS / 60000) });
     return; // 확인이 끝나기 전에는 제임스 검토로 넘기지 않는다.
   }
@@ -651,8 +654,8 @@ async function handleUserMessage(userMessage, send, setActiveChild) {
     text: '에이미가 outputs/ 산출물을 변경했습니다. 제임스에게 자동으로 검토를 넘깁니다.',
   });
   pendingRejectionRounds = 0;
-  // 승인 뒤 확인 답변이면 승인 시점(직전 검토)부터의 변경을 알린다.
-  await runReviewLoop(userMessage, send, setActiveChild, undefined, changedOutputs(approvedCtx ? approvedCtx.snapshot : before, afterSnapshot));
+  // 승인 뒤 확인 답변이면 승인 시점(직전 검토)부터, 확인 질문을 거쳤으면 그 질문 턴 시작부터의 변경을 알린다.
+  await runReviewLoop(userMessage, send, setActiveChild, undefined, changedOutputs(approvedCtx ? approvedCtx.snapshot : (since || before), afterSnapshot));
 }
 
 // 에이미의 최신 작업을 제임스가 검토하고, 반려면 에이미가 반영/반박한

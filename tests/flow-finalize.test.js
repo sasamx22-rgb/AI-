@@ -81,3 +81,10 @@ test('Amy writes v2 while answering a rejection, asks the user, then changes not
   });
   assert.deepStrictEqual(r, { calls: 'AJAAJA', skipped: false });
 });
+
+test('Amy writes v1 and asks first, then writes v2 after the answer: the review request names both', { skip }, async () => {
+  const r = await run('askfirst', ['SCEN=ADDV2'], 'WRITE ASKFIRST 정산표 만들어줘', (root) => {
+    assert.ok(fs.readFileSync(path.join(root, 'last-reviewer.txt'), 'utf8').includes('[직전 검토 이후 바뀐 산출물 파일: outputs/co/FAR_x_FY2025-v1.xlsx, outputs/co/FAR_x_FY2025-v2.xlsx]'));
+  });
+  assert.deepStrictEqual(r, { calls: 'AAJA', skipped: false });
+});
