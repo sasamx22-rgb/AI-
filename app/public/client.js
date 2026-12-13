@@ -322,12 +322,15 @@ function AssistantMessage(speaker, text, info) {
   let { verdict, body } = speaker === '제임스' ? extractVerdict(text) : { verdict: null, body: text };
   if (speaker === '에이미') {
     const parsed = parseQuestions(text); // ```questions 블록은 카드로 따로 보여주므로 본문에서 뺀다
-    const c = extractConfirm(parsed.body);
-    body = parsed.body;
+    // 확인 질문이 없을 때만 ```files(자료 요청) 블록을 카드로 만든다. 둘이 함께 오면 질문 카드가 우선이고 자료 목록은 본문에 그대로 남는다.
+    const req = parsed.questions ? { items: null, body: parsed.body } : parseFileRequest(parsed.body);
+    const c = extractConfirm(req.body);
+    body = req.body;
     if (c.needsConfirm) {
       verdict = 'confirm';
       body = c.body;
       if (parsed.questions) showQuestionPanel(parsed.questions, submitQuestionAnswer);
+      else if (req.items) showFilesPanel(req.items, { onAttach: () => fileInputEl.click(), onOpenFolder: openInputsFolder, onSubmit: submitQuestionAnswer });
     }
   }
   const review = speaker === '제임스' ? parseReview(body || text) : null;
@@ -490,7 +493,7 @@ async function uploadFile(file) {
       addBubble('진행자', `⚠️ ${data.error || '파일 업로드에 실패했습니다.'} (${file.name})`);
     }
   } catch (e) {
-    addBubble('진행자', `⚠️ 파일 업로드 실패: ${file.name}`);
+    addBubble('진행자', `⚠️ 파일 업로드 실패: ${file.name}. 업로드가 막혀 있으면 상단의 📂 자료 폴더를 열어 파일을 복사해 넣고 메시지를 보내세요.`);
   }
 }
 
@@ -741,6 +744,20 @@ if (resetBtnEl) {
     }
   });
 }
+
+// 자료 폴더 열기: 업로드가 막힌 PC에서는 탐색기로 inputs/에 복사해 넣는다. 다음 메시지를 보낼 때 새 파일을 에이미에게 알려 준다.
+async function openInputsFolder() {
+  try {
+    const res = await fetch('/api/open-inputs', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) addBubble('진행자', '⚠️ ' + (data.error || '자료 폴더를 열지 못했습니다.'));
+    else addBubble('진행자', '📂 자료 폴더를 열었습니다. 파일을 복사해 넣은 뒤 메시지를 보내면 새 파일을 에이미에게 알려 줍니다.');
+  } catch (e) {
+    addBubble('진행자', '⚠️ 서버에 연결하지 못했습니다.');
+  }
+}
+const inputsBtnEl = document.getElementById('inputs-btn');
+if (inputsBtnEl) inputsBtnEl.addEventListener('click', openInputsFolder);
 
 const filesTrayEl = document.getElementById('files-tray');
 const filesBtnEl = document.getElementById('files-btn');

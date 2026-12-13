@@ -116,12 +116,51 @@ function playbookNotice() {
   return '[업무 기억: ' + list.map((p) => `playbooks/${p.name}/playbook.md (적용: ${p.apply || '미기재'})`).join(' / ') +
     ' — 이 요청이 해당 업무이면 먼저 읽고 따르세요]';
 }
-function takeUploadNotice() {
-  if (!pendingUploads.length) return '';
-  const list = pendingUploads.map((n) => 'inputs/' + n).join(', ');
-  pendingUploads = [];
-  return '[이번에 올린 파일: ' + list + ']\n';
+
+// 업로드가 막힌 환경에서는 탐색기로 inputs/에 파일을 복사해 넣는다. 서버가 켜진 시점의 inputs/ 상태를 기준으로 삼아,
+// 그 뒤에 새로 생기거나 바뀐 파일을 업로드한 파일처럼 에이미에게 알린다. 보관용 _old/와 숨김·임시(~$) 파일은 제외한다.
+// 서버를 켜기 전에 넣어 둔 파일은 알리지 않는다(예전 자료를 원본으로 오해하지 않게). 그런 파일은 메시지에 이름을 적는다.
+function scanInputs(dir = INPUTS_DIR, map = {}) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return map; }
+  for (const e of entries) {
+    if (e.name.startsWith('.') || e.name.startsWith('~$')) continue;
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (e.name !== '_old') scanInputs(full, map);
+    } else if (e.isFile()) {
+      try {
+        const st = fs.statSync(full);
+        map[path.relative(INPUTS_DIR, full).split(path.sep).join('/')] = st.size + ':' + st.mtimeMs;
+      } catch (err) { /* 읽는 사이에 사라진 파일은 건너뛴다 */ }
+    }
+  }
+  return map;
 }
+let inputsBaseline = scanInputs();
+
+// 마지막 메시지 이후 올렸거나 폴더에 새로 생기거나 바뀐 파일(상태는 바꾸지 않는다).
+function detectNewInputs() {
+  const now = scanInputs();
+  const names = new Set(pendingUploads);
+  for (const rel of Object.keys(now)) {
+    if (inputsBaseline[rel] !== now[rel]) names.add(rel);
+  }
+  return { now, names };
+}
+
+function takeUploadNotice() {
+  const { now, names } = detectNewInputs();
+  inputsBaseline = now;
+  pendingUploads = [];
+  if (!names.size) return '';
+  return '[이번에 올린 파일: ' + [...names].map((n) => 'inputs/' + n).join(', ') + ']\n';
+}
+
+// 자료 요청 카드가 "새 파일이 감지됐는지" 보여 주는 데 쓴다. 알림을 소비하지 않으므로 에이미에게 가는 내용은 달라지지 않는다.
+app.get('/api/inputs/new', (req, res) => {
+  res.json({ files: [...detectNewInputs().names] });
+});
 
 app.post('/api/upload', upload.single('file'), (req, res) => {
   if (!req.file) return res.status(400).json({ error: '파일이 없습니다.' });
@@ -462,6 +501,19 @@ app.post('/api/playbook/delete', (req, res) => {
   // 에이미·제임스가 이미 읽어 둔 지운 규칙을 대화 기억에서 계속 쓰지 않도록 세션도 새로 시작한다.
   resetSessions();
   res.json({ ok: true, kept: path.relative(REPO_ROOT, dest).split(path.sep).join('/') });
+});
+
+// inputs/ 폴더를 탐색기로 연다(업로드가 막힌 PC에서 파일을 복사해 넣는 용도). 경로는 클라이언트에서 받지 않는다.
+app.post('/api/open-inputs', (req, res) => {
+  if (process.platform !== 'win32') { res.status(501).json({ ok: false, error: 'Windows에서만 지원합니다.' }); return; }
+  try {
+    const child = spawn('explorer.exe', [INPUTS_DIR], { stdio: 'ignore', detached: true });
+    child.on('error', () => {});
+    child.unref();
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
 });
 
 // 새 작업 시작: 에이미·제임스의 세션을 새로 만들어 이전 회사 대화의 기억을 끊는다(회사를 바꿀 때 쓴다).

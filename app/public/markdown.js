@@ -218,6 +218,27 @@ function parseQuestions(text) {
   }
 }
 
+/* =========================================================
+   자료 요청 카드: 에이미가 ```files JSON 배열(필요한 자료 이름들)을 보내면 입력창 위에 카드로 보여준다.
+   카드에서 파일을 첨부하거나 inputs 폴더를 열 수 있고, 새로 들어온 파일이 감지되면 보여준다.
+   ========================================================= */
+const FILES_RE = /```files\s*\n([\s\S]*?)\n\s*```/;
+
+function parseFileRequest(text) {
+  const m = text.match(FILES_RE);
+  if (!m) return { items: null, body: text };
+  const body = text.replace(FILES_RE, '').replace(/\n{3,}/g, '\n\n').trim();
+  // 카드로 만들 수 없으면 자료 목록이 사라지지 않게 원문(블록 포함)을 그대로 보여 준다.
+  try {
+    const arr = JSON.parse(m[1]);
+    if (!Array.isArray(arr)) return { items: null, body: text };
+    const items = arr.slice(0, 8).map((x) => String(x).slice(0, 200)).filter((x) => x.trim());
+    return items.length ? { items, body } : { items: null, body: text };
+  } catch (e) {
+    return { items: null, body: text };
+  }
+}
+
 let questionDeadline = null; // 서버가 알려 준 자동 진행 마감 시각(ms)
 let questionTimerEl = null;
 
@@ -233,8 +254,94 @@ setInterval(updateQuestionTimer, 20000);
 
 function removeQuestionPanel() {
   const old = document.getElementById('question-panel');
-  if (old) old.remove();
+  if (old) {
+    if (old._poll) clearInterval(old._poll);
+    old.remove();
+  }
   questionTimerEl = null;
+}
+
+// actions: { onAttach, onOpenFolder, onSubmit } — 카드는 질문 카드와 같은 자리·같은 id를 쓰므로 새 메시지를 보내면 함께 닫힌다.
+function showFilesPanel(items, actions) {
+  removeQuestionPanel();
+  const panel = document.createElement('div');
+  panel.id = 'question-panel';
+  panel.className = 'question-panel pixel-box';
+
+  const head = document.createElement('div');
+  head.className = 'qp-head';
+  const title = document.createElement('strong');
+  title.textContent = '에이미가 필요한 자료';
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'qp-close';
+  close.textContent = '닫기';
+  close.title = '카드를 닫고 입력창으로 직접 답할 수 있습니다';
+  close.addEventListener('click', removeQuestionPanel);
+  head.append(title, close);
+  panel.appendChild(head);
+
+  const list = document.createElement('ul');
+  list.className = 'fp-list';
+  for (const it of items) {
+    const li = document.createElement('li');
+    li.textContent = it;
+    list.appendChild(li);
+  }
+  panel.appendChild(list);
+
+  const acts = document.createElement('div');
+  acts.className = 'fp-acts';
+  const attach = document.createElement('button');
+  attach.type = 'button';
+  attach.className = 'ft-btn';
+  attach.textContent = '📎 파일 첨부';
+  attach.addEventListener('click', actions.onAttach);
+  const folder = document.createElement('button');
+  folder.type = 'button';
+  folder.className = 'ft-btn';
+  folder.textContent = '📂 자료 폴더 열기';
+  folder.addEventListener('click', actions.onOpenFolder);
+  acts.append(attach, folder);
+  panel.appendChild(acts);
+
+  const found = document.createElement('div');
+  found.className = 'fp-found';
+  found.textContent = '감지된 새 파일: (아직 없음)';
+  panel.appendChild(found);
+
+  const foot = document.createElement('div');
+  foot.className = 'qp-foot';
+  questionTimerEl = document.createElement('span');
+  questionTimerEl.className = 'qp-timer';
+  const submit = document.createElement('button');
+  submit.type = 'button';
+  submit.className = 'qp-submit';
+  submit.textContent = '자료 넣었어요';
+  submit.addEventListener('click', () => {
+    removeQuestionPanel();
+    actions.onSubmit('자료를 넣었습니다.');
+  });
+  foot.append(questionTimerEl, submit);
+  panel.appendChild(foot);
+
+  // 파일을 넣거나 첨부하면 바로 보이게 3초마다 서버에 묻는다(알림은 소비되지 않는다). 카드가 닫히면 멈춘다.
+  const poll = async () => {
+    if (!document.body.contains(panel)) { clearInterval(panel._poll); return; }
+    try {
+      const data = await (await fetch('/api/inputs/new')).json();
+      const files = Array.isArray(data.files) ? data.files : [];
+      found.textContent = files.length ? '감지된 새 파일: ' + files.join(', ') : '감지된 새 파일: (아직 없음)';
+      found.classList.toggle('has-files', files.length > 0);
+    } catch (e) { /* 서버가 잠시 응답하지 않으면 다음 주기에 다시 확인한다 */ }
+  };
+  panel._poll = setInterval(poll, 3000);
+
+  const composer = document.getElementById('composer');
+  composer.parentNode.insertBefore(panel, composer);
+  updateQuestionTimer();
+  poll();
+  return panel;
 }
 
 function showQuestionPanel(questions, onSubmit) {
