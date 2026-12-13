@@ -19,3 +19,8 @@ companies/*
 templates/*
 !templates/FAR_master_v1.xlsx
 !templates/FAR_master_KGAAP_v1.xlsx
+
+# 업무 기억(playbooks/): 업무별 절차·사용자가 확정한 규칙·정답 예시(수정본)·스크립트가 쌓이는 곳이라
+# 고객 정보가 들어갈 수 있다. 이 PC에만 두고 커밋하지 않는다(폴더 구조용 .gitkeep만 추적).
+playbooks/*
+!playbooks/.gitkeep

@@ -7,12 +7,15 @@ const crypto = require('crypto');
 // 셈이라 인젝션 위험이 있다(Node가 deprecation 경고를 띄우는 이유).
 const spawn = require('cross-spawn');
 const { finalizeOnly } = require('./finalize-check');
+const playbookHistory = require('./playbook-history');
 const express = require('express');
 const multer = require('multer');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const INPUTS_DIR = path.join(REPO_ROOT, 'inputs');
 const OUTPUTS_DIR = path.join(REPO_ROOT, 'outputs');
+const REVISIONS_DIR = path.join(OUTPUTS_DIR, '_revisions'); // 사용자가 고쳐서 올린 수정본(학습용 정답)
+const PLAYBOOKS_DIR = path.join(REPO_ROOT, 'playbooks'); // 업무 기억: 업무별 절차·확정 규칙·정답 예시·스크립트(로컬 전용)
 const TMP_UPLOAD_DIR = path.join(__dirname, '.tmp-uploads');
 const PORT = process.env.PORT || 4000;
 const HOST = '127.0.0.1';
@@ -22,6 +25,7 @@ const USAGE_LOG = path.join(__dirname, '.usage-log.jsonl');
 if (!fs.existsSync(TMP_UPLOAD_DIR)) fs.mkdirSync(TMP_UPLOAD_DIR, { recursive: true });
 if (!fs.existsSync(INPUTS_DIR)) fs.mkdirSync(INPUTS_DIR, { recursive: true });
 if (!fs.existsSync(OUTPUTS_DIR)) fs.mkdirSync(OUTPUTS_DIR, { recursive: true });
+if (!fs.existsSync(PLAYBOOKS_DIR)) fs.mkdirSync(PLAYBOOKS_DIR, { recursive: true });
 
 const upload = multer({ dest: TMP_UPLOAD_DIR });
 
@@ -229,7 +233,7 @@ function snapshotOutputs(dir = OUTPUTS_DIR, base = OUTPUTS_DIR, map = {}) {
     const full = path.join(dir, entry.name);
     const rel = path.relative(base, full);
     if (entry.isDirectory()) {
-      if (entry.name === '_verify' || entry.name === '_history') continue;
+      if (entry.name === '_verify' || entry.name === '_history' || entry.name === '_revisions') continue;
       snapshotOutputs(full, base, map);
     } else if (entry.isFile()) {
       try {
@@ -313,7 +317,7 @@ function listFilesFlat(dir, base, skipDirs) {
   return out;
 }
 app.get('/api/files', (req, res) => {
-  const outputs = listFilesFlat(OUTPUTS_DIR, OUTPUTS_DIR, new Set(['_verify', '_history']))
+  const outputs = listFilesFlat(OUTPUTS_DIR, OUTPUTS_DIR, new Set(['_verify', '_history', '_revisions']))
     .filter((f) => !HIDE_OUTPUT.test(f.name) && !f.name.startsWith('.') && !f.name.startsWith('sample-') && !f.rel.includes('/sample-'))
     .map((f) => {
       const isFinal = /-final\.[^.]+$/.test(f.name);
@@ -338,7 +342,7 @@ function resolveOpenable(rel) {
   let real;
   try { real = fs.realpathSync(full); } catch (e) { return null; }
   const inside = (root) => { const r = path.relative(root, real); return r && !r.startsWith('..') && !path.isAbsolute(r); };
-  if (inside(OUTPUTS_DIR)) return real;
+  if (inside(OUTPUTS_DIR) || inside(PLAYBOOKS_DIR)) return real;
   const rc = path.relative(COMPANIES_DIR, real).split(path.sep);
   if (inside(COMPANIES_DIR) && rc.length >= 4 && /^FY\d{4}$/.test(rc[1]) && rc[2] === 'verify') return real;
   return null;
@@ -359,14 +363,102 @@ app.post('/api/open', (req, res) => {
   }
 });
 
+// ---- 수정본 학습: 사용자가 에이미의 산출물을 직접 고쳐 올리면, 에이미가 "에이미 산출물 ↔ 사용자 수정본"을 비교해
+// 사용자에게 확인받은 규칙만 업무 기억(playbooks/)에 쌓는다. 올린 수정본은 outputs/_revisions/ 에 보관하며
+// 산출물 목록·변경 감지에서는 뺀다(제임스 자동 검토를 일으키지 않는다). 이 메시지는 에이미에게만 가고 제임스 검토는 없다.
+const LEARN_MARK = '[수정본 학습]';
+
+// 산출물(outputs/ 아래 파일)만 대상으로 한다. 내부 폴더(_verify·_history·_revisions)는 제외.
+function resolveOutputFile(rel) {
+  if (typeof rel !== 'string' || !rel || rel.includes(String.fromCharCode(0))) return null;
+  let real;
+  try { real = fs.realpathSync(path.resolve(REPO_ROOT, rel)); } catch (e) { return null; }
+  const r = path.relative(OUTPUTS_DIR, real);
+  if (!r || r.startsWith('..') || path.isAbsolute(r)) return null;
+  if (r.split(path.sep).some((p) => p === '_verify' || p === '_history' || p === '_revisions')) return null;
+  try { if (!fs.statSync(real).isFile()) return null; } catch (e) { return null; }
+  return real;
+}
+
+app.post('/api/revision', upload.single('file'), (req, res) => {
+  const drop = () => { if (req.file) { try { fs.unlinkSync(req.file.path); } catch (e) { /* ignore */ } } };
+  if (!req.file) return res.status(400).json({ error: '파일이 없습니다.' });
+  if (busy) { drop(); return res.status(409).json({ error: '작업이 진행 중이라 지금은 수정본을 올릴 수 없습니다. 작업이 끝난 뒤 다시 올려주세요.' }); }
+  if (pendingConfirm) { drop(); return res.status(409).json({ error: '에이미가 답변을 기다리는 중입니다. 먼저 에이미의 질문에 답해 주세요.' }); }
+  const target = resolveOutputFile(req.body && req.body.target);
+  if (!target) { drop(); return res.status(400).json({ error: '어느 산출물을 고친 파일인지 확인하지 못했습니다. 산출물 목록에서 다시 선택해 주세요.' }); }
+  const name = safeUploadName(req.file.originalname);
+  if (path.extname(name).toLowerCase() !== path.extname(target).toLowerCase()) {
+    drop();
+    return res.status(400).json({ error: `산출물(${path.extname(target)})과 같은 형식의 파일을 올려 주세요. 올린 파일: ${path.extname(name) || '확장자 없음'}` });
+  }
+  fs.mkdirSync(REVISIONS_DIR, { recursive: true });
+  const ext = path.extname(target);
+  const dest = uniquePath(REVISIONS_DIR, `${path.basename(target, ext)}.사용자수정-${playbookHistory.stampNow()}${ext}`);
+  fs.renameSync(req.file.path, dest);
+  const relOf = (p) => path.relative(REPO_ROOT, p).split(path.sep).join('/');
+  const message =
+    `${LEARN_MARK} 사용자가 에이미의 산출물을 직접 고쳐서 올렸습니다.\n` +
+    `- 에이미 산출물(수정 전): ${relOf(target)}\n` +
+    `- 사용자 수정본(정답): ${relOf(dest)}\n` +
+    '"수정본 학습" 절차에 따라 두 파일을 비교하고, 앞으로 적용할 규칙을 사용자에게 확인받은 뒤 playbooks/에 저장해 주세요. outputs/의 파일은 고치지 마세요.';
+  res.json({ ok: true, revision: relOf(dest), message });
+});
+
+// 업무 기억 목록. 업무 폴더 = playbooks/<업무명>/ (playbook.md의 "적용:" 줄과 확정 규칙 [R번호] 개수를 읽어 보여 준다).
+function listPlaybooks() {
+  let entries = [];
+  try { entries = fs.readdirSync(PLAYBOOKS_DIR, { withFileTypes: true }); } catch (e) { return []; }
+  const out = [];
+  for (const e of entries) {
+    if (!e.isDirectory() || e.name.startsWith('_') || e.name.startsWith('.')) continue;
+    const dir = path.join(PLAYBOOKS_DIR, e.name);
+    const pb = path.join(dir, 'playbook.md');
+    let text = '';
+    let mtime = 0;
+    try { text = fs.readFileSync(pb, 'utf8'); mtime = fs.statSync(pb).mtimeMs; } catch (err) { /* playbook.md가 아직 없는 폴더 */ }
+    const apply = (/^적용:\s*(.+)$/m.exec(text) || [])[1] || '';
+    const rules = (text.match(/^\s*[-*]\s*\[R\d+\]/gm) || []).length;
+    let golden = 0;
+    try { golden = fs.readdirSync(path.join(dir, 'golden')).filter((n) => !n.startsWith('.')).length; } catch (err) { /* golden 없음 */ }
+    out.push({ name: e.name, apply: apply.trim(), rules, golden, mtime, hasPlaybook: !!text });
+  }
+  return out.sort((a, b) => b.mtime - a.mtime);
+}
+app.get('/api/playbooks', (req, res) => {
+  res.json({ playbooks: listPlaybooks() });
+});
+
+// 업무 기억 삭제: 폴더를 지우지 않고 playbooks/_history/_deleted/ 로 옮겨 둔다(필요하면 사람이 되돌릴 수 있다).
+app.post('/api/playbook/delete', (req, res) => {
+  if (busy) { res.status(409).json({ error: '작업 중에는 지울 수 없습니다. 끝난 뒤 다시 눌러 주세요.' }); return; }
+  if (pendingConfirm) { res.status(409).json({ error: '에이미가 답변을 기다리는 중입니다. 먼저 에이미의 질문에 답해 주세요.' }); return; }
+  const name = String((req.body && req.body.name) || '');
+  if (!name || name.startsWith('_') || name.startsWith('.') || name !== path.basename(name) || /[\\/]/.test(name)) {
+    res.status(400).json({ error: '업무 이름이 올바르지 않습니다.' });
+    return;
+  }
+  const src = path.join(PLAYBOOKS_DIR, name);
+  let st;
+  try { st = fs.lstatSync(src); } catch (e) { res.status(404).json({ error: '그런 업무 기억이 없습니다.' }); return; }
+  if (!st.isDirectory()) { res.status(400).json({ error: '업무 폴더가 아닙니다.' }); return; }
+  const dest = path.join(PLAYBOOKS_DIR, '_history', '_deleted', `${playbookHistory.stampNow()}-${name}`);
+  try {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.renameSync(src, dest);
+  } catch (e) {
+    res.status(500).json({ error: '옮기지 못했습니다: ' + e.message });
+    return;
+  }
+  // 에이미·제임스가 이미 읽어 둔 지운 규칙을 대화 기억에서 계속 쓰지 않도록 세션도 새로 시작한다.
+  resetSessions();
+  res.json({ ok: true, kept: path.relative(REPO_ROOT, dest).split(path.sep).join('/') });
+});
+
 // 새 작업 시작: 에이미·제임스의 세션을 새로 만들어 이전 회사 대화의 기억을 끊는다(회사를 바꿀 때 쓴다).
 // 맥락이 쌓이면 매 턴 비용이 커지고, 제임스가 이전 회사의 맥락을 가진 채 검토하면 독립성이 약해진다.
 // 작업 중에는 거절한다(진행 중인 호출의 세션을 바꾸면 안 된다).
-app.post('/api/reset', (req, res) => {
-  if (busy) {
-    res.status(409).json({ error: '작업 중에는 새로 시작할 수 없습니다. 끝난 뒤 다시 눌러 주세요.' });
-    return;
-  }
+function resetSessions() {
   for (const a of Object.values(AGENTS)) {
     a.sessionId = crypto.randomUUID();
     a.started = false;
@@ -376,6 +468,13 @@ app.post('/api/reset', (req, res) => {
   console.log('새 작업 시작: 에이미/제임스 세션을 새로 만들었습니다.');
   console.log('  에이미 세션: ' + AGENTS.amy.sessionId);
   console.log('  제임스 세션: ' + AGENTS.james.sessionId);
+}
+app.post('/api/reset', (req, res) => {
+  if (busy) {
+    res.status(409).json({ error: '작업 중에는 새로 시작할 수 없습니다. 끝난 뒤 다시 눌러 주세요.' });
+    return;
+  }
+  resetSessions();
   res.json({ ok: true });
 });
 
@@ -401,7 +500,9 @@ async function handleUserMessage(userMessage, send, setActiveChild) {
   const direct = matchDirectAddress(userMessage);
   // 에이미가 확인을 기다리는 중이면 "제임스"라고 부르지 않은 메시지(질문 카드 답변 등)는 키워드와 상관없이 에이미에게 간다.
   const answeringPending = !!pendingConfirm && !direct;
-  const toJames = !autoProceed && (direct ? direct.agentKey === 'james' : (!answeringPending && looksLikeReviewRequest(userMessage)));
+  // 수정본 학습 요청은 키워드와 상관없이 에이미에게만 간다(학습은 검토 대상 산출물을 만들지 않는다).
+  const isLearn = !autoProceed && userMessage.startsWith(LEARN_MARK);
+  const toJames = !autoProceed && !isLearn && (direct ? direct.agentKey === 'james' : (!answeringPending && looksLikeReviewRequest(userMessage)));
 
   if (toJames) {
     run.route = direct ? 'james-direct' : 'review-request';
@@ -417,7 +518,7 @@ async function handleUserMessage(userMessage, send, setActiveChild) {
     return;
   }
 
-  run.route = autoProceed ? 'amy-auto' : (direct ? 'amy-direct' : 'amy');
+  run.route = autoProceed ? 'amy-auto' : (isLearn ? 'amy-learn' : (direct ? 'amy-direct' : 'amy'));
   const resume = pendingConfirm && pendingConfirm.resume ? pendingConfirm.resume : null; // 제임스 반려 뒤 사용자 확인을 기다리던 중이었나
   const approvedCtx = pendingConfirm && pendingConfirm.approved ? pendingConfirm.approved : null; // 제임스 승인 뒤 사용자 확인을 기다리던 중이었나
   pendingConfirm = null; // 에이미에게 말을 걸면(사용자 답변 또는 자동 진행) 이전 확인 대기는 끝난다.
@@ -564,7 +665,20 @@ function matchDirectAddress(userMessage) {
 // 모두 여기 해당한다. 과거엔 이런 경우에도 그냥 빈 문자열/부분 텍스트를
 // 반환해서, 실패한 검토의 텍스트에 우연히 승인 문구가 섞여 있으면 다음
 // 단계로 새어나갈 수 있었다.
-function runTurn(agentKey, message, send, setActiveChild, retried = false) {
+// 에이미의 턴 전후로 playbooks/ 를 비교해, 바뀌거나 지워진 파일의 이전 내용을 _history/ 에 남긴다(에이미가 백업을 잊어도 남는다).
+async function runTurn(agentKey, message, send, setActiveChild, retried = false) {
+  const before = agentKey === 'amy' ? playbookHistory.snapshot(PLAYBOOKS_DIR) : null;
+  try {
+    return await runTurnOnce(agentKey, message, send, setActiveChild, retried);
+  } finally {
+    if (before) {
+      const saved = playbookHistory.archiveChanges(before, PLAYBOOKS_DIR, playbookHistory.stampNow());
+      if (saved) console.log(`[#${run.req}] 업무 기억 ${saved}개 파일의 이전 버전을 playbooks/_history/에 보관했습니다.`);
+    }
+  }
+}
+
+function runTurnOnce(agentKey, message, send, setActiveChild, retried = false) {
   const agent = AGENTS[agentKey];
   const resumed = agent.started;
   const args = [

@@ -15,7 +15,7 @@ const skip = process.platform !== 'win32' ? 'needs claude.cmd (Windows)' : false
 async function run(label, answers, first = 'WRITE 정산표 만들어줘') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-' + label + '-'));
   fs.mkdirSync(path.join(root, 'app'));
-  for (const f of ['server.js', 'finalize-check.js']) fs.copyFileSync(path.join(APP, f), path.join(root, 'app', f));
+  for (const f of ['server.js', 'finalize-check.js', 'playbook-history.js']) fs.copyFileSync(path.join(APP, f), path.join(root, 'app', f));
   const port = String(5100 + Math.floor(Math.random() * 800));
   const env = { ...process.env, PORT: port, FAKE_ROOT: root, NODE_PATH: path.join(APP, 'node_modules'), PATH: FAKE + path.delimiter + process.env.PATH };
   const srv = spawn(process.execPath, ['server.js'], { cwd: path.join(root, 'app'), env });
