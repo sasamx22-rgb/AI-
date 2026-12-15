@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "accountingwiki": {
+      "type": "http",
+      "url": "${ACCOUNTINGWIKI_MCP_URL}"
+    },
+    "korean-law": {
+      "type": "http",
+      "url": "${KOREAN_LAW_MCP_URL}"
+    }
+  }
+}
