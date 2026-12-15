@@ -317,10 +317,13 @@ app.get('/api/files', (req, res) => {
     .filter((f) => !HIDE_OUTPUT.test(f.name) && !f.name.startsWith('.') && !f.name.startsWith('sample-') && !f.rel.includes('/sample-'))
     .map((f) => {
       const isFinal = /-final\.[^.]+$/.test(f.name);
-      const m = /^FAR_([a-z0-9]+)_FY(\d{4})/i.exec(f.name);
+      // 정산표(FAR)는 companies/<약칭>/FY<연도>/verify, IFRS 1118호는 companies/<약칭>/IFRS18/FY<연도>/verify 에 검토 자료가 있다.
+      const m = /^(FAR|IFRS18)_([a-z0-9]+)_FY(\d{4})/i.exec(f.name);
       let review = [];
       if (m) {
-        const vdir = path.join(COMPANIES_DIR, m[1], 'FY' + m[2], 'verify');
+        const vdir = m[1].toUpperCase() === 'IFRS18'
+          ? path.join(COMPANIES_DIR, m[2], 'IFRS18', 'FY' + m[3], 'verify')
+          : path.join(COMPANIES_DIR, m[2], 'FY' + m[3], 'verify');
         review = listFilesFlat(vdir, vdir, new Set()).map((r) => ({ rel: r.rel, name: r.name }));
         const rec = f.rel.replace(/\.[^.]+$/, '.record.txt');
         if (isFinal && fs.existsSync(path.join(REPO_ROOT, rec))) review.unshift({ rel: rec, name: path.basename(rec) });
@@ -331,7 +334,7 @@ app.get('/api/files', (req, res) => {
   res.json({ files: outputs, now: Date.now() });
 });
 
-// 열 수 있는 곳: outputs/ 아래(내부 폴더 제외), companies/<약칭>/FY<연도>/verify/ 아래뿐이다.
+// 열 수 있는 곳: outputs/ 아래(내부 폴더 제외), companies/<약칭>/FY<연도>/verify/ 와 companies/<약칭>/IFRS18/FY<연도>/verify/ 아래뿐이다.
 function resolveOpenable(rel) {
   if (typeof rel !== 'string' || !rel || rel.includes(String.fromCharCode(0))) return null;
   const full = path.resolve(REPO_ROOT, rel);
@@ -341,6 +344,7 @@ function resolveOpenable(rel) {
   if (inside(OUTPUTS_DIR)) return real;
   const rc = path.relative(COMPANIES_DIR, real).split(path.sep);
   if (inside(COMPANIES_DIR) && rc.length >= 4 && /^FY\d{4}$/.test(rc[1]) && rc[2] === 'verify') return real;
+  if (inside(COMPANIES_DIR) && rc.length >= 5 && rc[1] === 'IFRS18' && /^FY\d{4}$/.test(rc[2]) && rc[3] === 'verify') return real;
   return null;
 }
 app.post('/api/open', (req, res) => {
