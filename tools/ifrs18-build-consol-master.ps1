@@ -101,7 +101,7 @@ try {
         $const = 0; try { $const = $ws.UsedRange.SpecialCells(2).Count } catch { }
         $report.Add(('{0,-14} 사용범위 {1,-14} 상수 셀 {2}' -f $ws.Name, $ws.UsedRange.Address($false, $false), $const))
     }
-    $links = $wb.LinkSources(1); if ($links) { $problems.Add('외부 링크 원본: ' + ($links -join '; ')) }
+    $links = $wb.LinkSources(1); if ($null -ne $links) { $problems.Add('외부 링크 원본: ' + ($links -join '; ')) }
     $wb.Worksheets.Item('사용법').Activate()
     $wb.Save(); $wb.Close($false)
 

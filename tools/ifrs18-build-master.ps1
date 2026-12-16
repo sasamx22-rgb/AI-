@@ -110,7 +110,7 @@ try {
         $report.Add(("{0,-28} 사용범위 {1,-14} 상수 셀 {2}" -f $ws.Name, $ws.UsedRange.Address($false, $false), $const))
     }
     $links = $wb.LinkSources(1)
-    if ($links) { $problems.Add("외부 링크 원본: " + ($links -join '; ')) }
+    if ($null -ne $links) { $problems.Add("외부 링크 원본: " + ($links -join '; ')) }
 
     $wb.Worksheets.Item('사용법').Activate()
     $wb.Save()

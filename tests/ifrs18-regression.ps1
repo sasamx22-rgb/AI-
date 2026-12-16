@@ -1,9 +1,9 @@
-﻿# IFRS 1118호 도구 회귀 시험 (가상 샘플만 사용). 마스터 양식(templates\IFRS18_master_v1.xlsx)이 없으면 건너뛴다.
-# 흐름: ifrs18-init → ifrs18-journal(List/Build) → 샘플 분류 단계 → ifrs18-verify. 핵심 숫자를 확인한다.
+﻿# IFRS 1118호 도구 회귀 시험 (가상 샘플만 사용). 마스터 양식(templates\IFRS18_master_v2.xlsx)이 없으면 건너뛴다.
+# 흐름: ifrs18-init → ifrs18-journal(List/Build) → 샘플 분류 단계 → ifrs18-finish(예시 시트 삭제) → ifrs18-verify. 핵심 숫자를 확인한다.
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File tests\ifrs18-regression.ps1
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$master = Join-Path $root 'templates\IFRS18_master_v1.xlsx'
+$master = Join-Path $root 'templates\IFRS18_master_v2.xlsx'
 if (-not (Test-Path -LiteralPath $master)) { Write-Output "SKIP: 마스터 양식이 없습니다($master)"; exit 0 }
 $fx = Join-Path $root 'tests\fixtures\sample-ifrs18-journal.xlsx'
 $tmp = Join-Path $env:TEMP ('ifrs18-reg-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -14,6 +14,9 @@ $work = Join-Path $tmp 'IFRS18_TST_FY2025-v1.xlsx'
 Set-Content (Join-Path $tmp 'plcodes.txt') ("40400", "41200", "45500", "50800", "51800", "80100", "80800", "80900", "81100", "90100", "92000", "93100", "99900") -Encoding ASCII
 Run 'tools\ifrs18-journal.ps1' @('-Work', $work, '-Sheet', '분개장', '-Mode', 'Build', '-PlCodes', (Join-Path $tmp 'plcodes.txt')) | Out-Null
 Run 'tests\fixtures\sample-ifrs18-amy-steps.ps1' @('-Work', $work, '-OutDir', (Join-Path $tmp 'verify'), '-Root', $root) | Out-Null
+$fout = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'tools\ifrs18-finish.ps1') -Work $work
+$fout | ForEach-Object { Write-Output $_ }
+if ($LASTEXITCODE -ne 0) { Write-Output 'FAIL: ifrs18-finish'; exit 1 }
 $vout = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'tools\ifrs18-verify.ps1') -Work $work -OutDir (Join-Path $tmp 'verify')
 $fail = @($vout | Where-Object { $_ -like 'FAIL*' }).Count
 # 핵심 숫자 재확인

@@ -1,9 +1,9 @@
-﻿# IFRS 1118호 연결 도구 회귀 시험 (가상 샘플만 사용). 연결 마스터(templates\IFRS18_consol_master_v1.xlsx)가 없으면 건너뛴다.
-# 흐름: ifrs18-consol-init(회사 2개, PBC 첨부, 기준일 링크) → 샘플 연결IS 링크 단계 → ifrs18-verify(연결, CF 틀만). 핵심 숫자를 확인한다.
+﻿# IFRS 1118호 연결 도구 회귀 시험 (가상 샘플만 사용). 연결 마스터(templates\IFRS18_consol_master_v2.xlsx)가 없으면 건너뛴다.
+# 흐름: ifrs18-consol-init(회사 2개, PBC 첨부, 기준일 링크) → 샘플 연결IS 링크 단계 → ifrs18-finish(예시 시트 삭제) → ifrs18-verify(연결, CF 틀만). 핵심 숫자를 확인한다.
 # 사용: powershell -NoProfile -ExecutionPolicy Bypass -File tests\ifrs18-consol-regression.ps1
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$master = Join-Path $root 'templates\IFRS18_consol_master_v1.xlsx'
+$master = Join-Path $root 'templates\IFRS18_consol_master_v2.xlsx'
 if (-not (Test-Path -LiteralPath $master)) { Write-Output "SKIP: 연결 마스터 양식이 없습니다($master)"; exit 0 }
 $fx = Join-Path $root 'tests\fixtures\sample-ifrs18-consol-pbc.xlsx'
 if (-not (Test-Path -LiteralPath $fx)) { & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'tests\fixtures\make-sample-ifrs18-consol.ps1') | Out-Null }
@@ -13,6 +13,7 @@ function Run($script, [string[]]$a) { & powershell -NoProfile -ExecutionPolicy B
 Run 'tools\ifrs18-consol-init.ps1' @('-Company', 'TSC', '-Year', '2025', '-Companies', '가상A;가상B', '-OutDir', $tmp, '-Attach', "$fx|가상A PL|1.가상A PL;$fx|가상B PL|2.가상B PL;$fx|연결PL정산표|연결PL정산표") | Out-Null
 $work = Join-Path $tmp 'IFRS18_TSC_FY2025-consol-v1.xlsx'
 Run 'tests\fixtures\sample-ifrs18-consol-amy-steps.ps1' @('-Work', $work, '-OutDir', (Join-Path $tmp 'verify'), '-Root', $root) | Out-Null
+Run 'tools\ifrs18-finish.ps1' @('-Work', $work)
 $vout = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'tools\ifrs18-verify.ps1') -Work $work -OutDir (Join-Path $tmp 'verify') -CfFrameOnly
 $fail = @($vout | Where-Object { $_ -like 'FAIL*' }).Count
 # 핵심 숫자 재확인 (회사 2개 → 연결IS 열: 회사 D·E, 단순 합계 F, Dr G, Cr H, 범주변경 I, 연결IS J)

@@ -21,7 +21,7 @@ $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 . (Join-Path $root 'tools\ifrs18-lib.ps1')
 if ($Kind -eq 'Auto') { if ([IO.Path]::GetFileName($Work) -match '-consol-') { $Kind = 'Consol' } else { $Kind = 'Separate' } }
 $isConsol = ($Kind -eq 'Consol')
-if (-not $Master) { $Master = Join-Path $root $(if ($isConsol) { 'templates\IFRS18_consol_master_v1.xlsx' } else { 'templates\IFRS18_master_v1.xlsx' }) }
+if (-not $Master) { $Master = Join-Path $root $(if ($isConsol) { 'templates\IFRS18_consol_master_v2.xlsx' } else { 'templates\IFRS18_master_v2.xlsx' }) }
 if ($isConsol -and $DumpRows -eq 200) { $DumpRows = 260 }
 if (-not (Test-Path -LiteralPath $Work)) { throw "작업 파일이 없습니다: $Work" }
 if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir | Out-Null }
@@ -70,9 +70,16 @@ try {
         elseif (($name -eq 'CF_재구분_수행' -or $name -eq '연결CF') -and $cfFrameOnly) { Add-Res 'INFO' "FALSE $fals 칸(첫 칸 $first): CF 틀만(현금흐름 자료 건너뜀) - 자료 제출 후 확정" }
         else { Add-Res 'FAIL' "FALSE $fals 칸 이상(첫 칸 $first): $name" }
         # 글자로 저장된 수식 ('='로 시작하는 문자열 상수)
-        $tf = $ur.Find('=*', [Type]::Missing, -4163, 2)
+        # 전체 일치(LookAt=1)로 '='로 시작하는 칸만 찾고(적요 중간의 '='는 제외), 수식 칸은 건너뛰며 끝까지 본다
         $txtF = 0
-        if ($null -ne $tf) { $c = $tf; if (-not $c.HasFormula) { $txtF = 1; Add-Res 'FAIL' "글자로 저장된 수식 의심: $name!$($c.Address($false,$false))" } }
+        $tf = $ur.Find('=*', [Type]::Missing, -4163, 1)
+        if ($null -ne $tf) {
+            $firstT = $tf.Address($false, $false); $c = $tf; $guard = 0
+            do {
+                if (-not $c.HasFormula) { $txtF = 1; Add-Res 'FAIL' "글자로 저장된 수식 의심: $name!$($c.Address($false,$false))"; break }
+                $c = $ur.FindNext($c); $guard++
+            } while ($null -ne $c -and $c.Address($false, $false) -ne $firstT -and $guard -lt 500)
+        }
         if ($txtF -eq 0) { Add-Res 'PASS' "글자로 저장된 수식 없음: $name" }
         # 조건부 서식 개수
         $cf = $ws.Cells.FormatConditions.Count
@@ -87,7 +94,7 @@ try {
     }
     # 외부 링크, #REF 이름
     $links = $wb.LinkSources(1)
-    if ($links) { Add-Res 'FAIL' '외부 링크 있음' ($links -join '; ') } else { Add-Res 'PASS' '외부 링크 없음' }
+    if ($null -ne $links) { Add-Res 'FAIL' '외부 링크 있음' ($links -join '; ') } else { Add-Res 'PASS' '외부 링크 없음' }
     $badNames = @(); foreach ($n in $wb.Names) { if ($n.RefersTo -match '#REF!|\[') { $badNames += $n.Name } }
     if ($badNames.Count -eq 0) { Add-Res 'PASS' '깨진·외부 이름 정의 없음' } else { Add-Res 'FAIL' '깨진·외부 이름 정의' ($badNames -join ',') }
     # 기준일 이름
@@ -107,8 +114,11 @@ try {
             if (-not $found) { Add-Res 'FAIL' ('기준일 표시 셀 없음: ' + $sn) }
         }
     }
+    $exNames = @(); if (-not $isConsol) { $exNames = 'PL_재구분', 'CF_재구분', '총괄표_별도', '계정벌범주재분류', '분개장(작업)', '판관비_투자,재무분류', '영업외손익_영업분류' }
+    $exLeft = @($present | Where-Object { $_ -eq '예시>>' -or $_ -like '*(예시)' -or $_ -in $exNames })
+    if ($exLeft.Count -eq 0) { Add-Res 'PASS' '예시 시트 삭제됨' } else { Add-Res 'FAIL' '예시 시트가 남아 있음(tools\ifrs18-finish.ps1 실행 전)' ($exLeft -join ', ') }
     # PBC 첨부 위치: PBC>> 이후, IFRS18이슈 이전
-    $iPbc = $present.IndexOf('PBC>>'); $iIss = $present.IndexOf('IFRS18이슈'); if ($isConsol) { $iIss = $present.Count }
+    $iPbc = $present.IndexOf('PBC>>'); $iIss = $present.IndexOf('IFRS18이슈'); if ($isConsol) { $iIss = $present.IndexOf('예시>>'); if ($iIss -lt 0) { $iIss = $present.Count } }
     if ($iPbc -ge 0 -and $iIss -gt $iPbc + 1) { $att = @($present[($iPbc + 1)..($iIss - 1)]); Add-Res 'INFO' 'PBC 구역 시트' ($att -join ', ') }
 
     # ---- 서식 비교 (마스터 대비 1~12행) ----
@@ -136,7 +146,7 @@ try {
     $imgSheets = @('PL_재구분_수행', 'CF_재구분_수행', '총괄표_별도_수행', '계정벌범주재분류_수행', '분개장(작업)_수행', '판관비_투자재무분류_수행', '영업외손익_영업분류_수행', '애매한분류_수행', '기초정보'); if ($isConsol) { $imgSheets = @('연결IS', '연결CF') }
     foreach ($name in $imgSheets) {
         if ($present -notcontains $name) { continue }
-        $maxRows = @{ 'PL_재구분_수행' = 100; 'CF_재구분_수행' = 125; '분개장(작업)_수행' = 45; '연결IS' = 145; '연결CF' = 130 }[$name]; if (-not $maxRows) { $maxRows = 50 }
+        $maxRows = @{ 'PL_재구분_수행' = 100; 'CF_재구분_수행' = 125; '분개장(작업)_수행' = 45; '연결IS' = 145; '연결CF' = 160 }[$name]; if (-not $maxRows) { $maxRows = 50 }
         $done = $false; $lastErr = ''; Start-Sleep -Milliseconds 1500
         # 클립보드를 쓰는 작업이라 가끔 실패한다. 한 시트당 최대 4번 처음부터 다시 시도한다.
         for ($try = 1; $try -le 4 -and -not $done; $try++) {

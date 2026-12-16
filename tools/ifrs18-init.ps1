@@ -1,5 +1,5 @@
 ﻿# IFRS 1118호 작업 통합문서 시작 도구 (에이미용)
-#   1) templates/IFRS18_master_v1.xlsx 를 outputs/<약칭>/IFRS18_<약칭>_FY<연도>-v<N>.xlsx 로 복사
+#   1) templates/IFRS18_master_v2.xlsx (완성된 예시 시트 포함) 를 outputs/<약칭>/IFRS18_<약칭>_FY<연도>-v<N>.xlsx 로 복사
 #   2) 기초정보 시트(기준일 이름 정의, 자료 매핑 표) 생성, 사용법에 한 줄 추가
 #   3) 작업 시트의 "기준일 …" 표시 셀을 =기준일 수식으로 연결
 #   4) -Attach 로 지정한 PBC 시트를 원본 그대로 PBC>> 뒤에 첨부(외부 링크는 값으로 고정하고 보고)
@@ -24,9 +24,9 @@ $ErrorActionPreference = 'Stop'
 $Attach = @(($Attach -join ';') -split ';' | Where-Object { $_ })
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 . (Join-Path $root 'tools\ifrs18-lib.ps1')
-if (-not $Master) { $Master = Join-Path $root 'templates\IFRS18_master_v1.xlsx' }
+if (-not $Master) { $Master = Join-Path $root 'templates\IFRS18_master_v2.xlsx' }
 if (-not $OutDir) { $OutDir = Join-Path $root "outputs\$Company" }
-if (-not (Test-Path -LiteralPath $Master)) { throw "마스터 양식이 없습니다: $Master (tools\ifrs18-build-master.ps1 로 만든다)" }
+if (-not (Test-Path -LiteralPath $Master)) { throw "마스터 양식이 없습니다: $Master (tools\ifrs18-build-master-example.ps1 로 만든다)" }
 $bd = [datetime]::Parse($BaseDate)
 $out = Join-Path $OutDir ("IFRS18_{0}_FY{1}-v{2}.xlsx" -f $Company, $Year, $Version)
 if (Test-Path -LiteralPath $out) { throw "이미 있습니다(덮어쓰지 않음): $out" }
@@ -146,7 +146,7 @@ try {
     }
     # 외부 링크는 값으로 고정
     $links = $wb.LinkSources(1)
-    if ($links) {
+    if ($null -ne $links) {
         foreach ($l in $links) { $wb.BreakLink($l, 1); $report.Add("외부 링크를 값으로 고정: $l") }
     }
     # 가져오면서 딸려 온 이름 정의 중 외부·깨진 것 제거

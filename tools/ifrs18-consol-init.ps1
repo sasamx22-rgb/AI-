@@ -1,7 +1,7 @@
 ﻿# IFRS 1118호 연결 작업 통합문서 시작 도구 (에이미용)
-#   1) templates/IFRS18_consol_master_v1.xlsx 를 outputs/<약칭>/IFRS18_<약칭>_FY<연도>-consol-v<N>.xlsx 로 복사
+#   1) templates/IFRS18_consol_master_v2.xlsx (완성된 예시 시트 포함) 를 outputs/<약칭>/IFRS18_<약칭>_FY<연도>-consol-v<N>.xlsx 로 복사
 #   2) -Companies 로 받은 회사 수 N 에 맞게 연결IS·연결CF 의 회사 열을 늘리거나 줄이고(합계 수식 범위 보정), 회사 머리글을 쓴다
-#   3) -Attach 로 지정한 PBC 시트를 원본 그대로 PBC>> 뒤에 첨부(선택적으로 새 이름 지정)
+#   3) -Attach 로 지정한 PBC 시트를 원본 그대로 PBC>> 뒤, 예시>> 앞에 첨부(선택적으로 새 이름 지정)
 #   4) 연결IS·연결CF 의 "기준일 …" 셀을 첨부한 1번 회사 PL·CF 시트의 기준일 셀 링크로 바꾼다(못 찾으면 그대로 두고 보고)
 # 금액 링크(회사별·연결조정·상세내역)는 이 도구가 만들지 않는다. 에이미가 자료의 라벨을 읽어 새로 쓴다(스킬 ifrs18-consol).
 # 마스터와 원본 파일은 수정하지 않는다. 같은 이름의 결과 파일이 있으면 중단한다(덮어쓰지 않음).
@@ -26,9 +26,9 @@ if ($names.Count -lt 2) { throw '연결은 회사가 2개 이상이어야 합니
 $N = $names.Count
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 . (Join-Path $root 'tools\ifrs18-lib.ps1')
-if (-not $Master) { $Master = Join-Path $root 'templates\IFRS18_consol_master_v1.xlsx' }
+if (-not $Master) { $Master = Join-Path $root 'templates\IFRS18_consol_master_v2.xlsx' }
 if (-not $OutDir) { $OutDir = Join-Path $root "outputs\$Company" }
-if (-not (Test-Path -LiteralPath $Master)) { throw "연결 마스터 양식이 없습니다: $Master (tools\ifrs18-build-consol-master.ps1 로 만든다)" }
+if (-not (Test-Path -LiteralPath $Master)) { throw "연결 마스터 양식이 없습니다: $Master (tools\ifrs18-build-consol-master-example.ps1 로 만든다)" }
 $out = Join-Path $OutDir ("IFRS18_{0}_FY{1}-consol-v{2}.xlsx" -f $Company, $Year, $Version)
 if (Test-Path -LiteralPath $out) { throw "이미 있습니다(덮어쓰지 않음): $out" }
 if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir | Out-Null }
@@ -112,7 +112,7 @@ try {
     }
     $report.Add('회사 머리글: ' + ($names -join ' / '))
 
-    # ---- PBC 첨부 (PBC>> 뒤, 맨 끝) ----
+    # ---- PBC 첨부 (PBC>> 뒤, 예시>> 앞. 예시 구역이 없는 양식이면 맨 끝) ----
     $attached = @{}
     foreach ($item in $Attach) {
         $p = $item.Split('|')
@@ -124,13 +124,15 @@ try {
         $srcWs = $openSrc[$path].Worksheets.Item($sheet)
         $dup = $false; foreach ($s in $wb.Worksheets) { if ($s.Name -eq $newName) { $dup = $true } }
         if ($dup) { throw "이미 같은 이름의 시트가 있습니다: $newName" }
-        $srcWs.Copy([Type]::Missing, $wb.Worksheets.Item($wb.Worksheets.Count)) | Out-Null
-        $nw = $wb.Worksheets.Item($wb.Worksheets.Count); $nw.Name = $newName; $nw.Visible = -1
+        $ex = $null; foreach ($s in $wb.Worksheets) { if ($s.Name -eq '예시>>') { $ex = $s } }
+        if ($null -ne $ex) { $srcWs.Copy($ex) | Out-Null; $nw = $wb.Worksheets.Item($ex.Index - 1) }
+        else { $srcWs.Copy([Type]::Missing, $wb.Worksheets.Item($wb.Worksheets.Count)) | Out-Null; $nw = $wb.Worksheets.Item($wb.Worksheets.Count) }
+        $nw.Name = $newName; $nw.Visible = -1
         $attached[$newName] = $nw
         $report.Add("PBC 첨부: '$newName' ← $([IO.Path]::GetFileName($path))!$sheet ($($nw.UsedRange.Address($false, $false)))")
     }
     $links = $wb.LinkSources(1)
-    if ($links) { foreach ($l in $links) { $wb.BreakLink($l, 1); $report.Add("외부 링크를 값으로 고정: $l") } }
+    if ($null -ne $links) { foreach ($l in $links) { $wb.BreakLink($l, 1); $report.Add("외부 링크를 값으로 고정: $l") } }
     for ($i = $wb.Names.Count; $i -ge 1; $i--) {
         $nm = $wb.Names.Item($i)
         if ($nm.Name -match '_xlnm|_xlfn') { continue }

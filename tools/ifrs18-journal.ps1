@@ -55,9 +55,10 @@ try {
 
     if ($Mode -eq 'List') {
         $acc = @{}
-        $totDr = 0.0; $totCr = 0.0
+        $totDr = 0.0; $totCr = 0.0; $noCode = 0
         for ($i = 2; $i -le $n + 1; $i++) {
             $code = CodeOf $data[$i, $iCode]
+            if (-not $code) { $noCode++; continue }   # 합계·소계·빈 행
             $key = $code + "`t" + [string]$data[$i, $iName]
             if (-not $acc.ContainsKey($key)) { $acc[$key] = @(0, 0.0, 0.0) }
             $dr = Num $data[$i, $iDr]; $cr = Num $data[$i, $iCr]
@@ -70,6 +71,7 @@ try {
         [IO.File]::WriteAllText($OutFile, ($lines -join "`r`n"), (New-Object Text.UTF8Encoding($true)))
         $report.Add("계정 목록 $($acc.Count)개 → $OutFile")
         $report.Add(("전체 차변 {0:N0} / 대변 {1:N0} / 차이 {2:N0}" -f $totDr, $totCr, ($totDr - $totCr)))
+        if ($noCode) { $report.Add("Code 가 없는 행 $noCode 개(합계·빈 행 등)는 집계에서 뺐습니다.") }
         $wb.Close($false)
         $report | ForEach-Object { Write-Output $_ }
         return
@@ -127,9 +129,9 @@ try {
     $jw = $wb.Worksheets.Item('분개장(작업)_수행')
     # 서식 견본을 임시 시트에 보관 (아래에서 틀 영역을 지우기 전에)
     $tmp = $wb.Worksheets.Add($before); $tmp.Name = '_fmt'
-    $fmtSrc = @{ hOrig = 'B3'; hWork = 'M3'; bText = 'B15'; bNum = 'G15'; bNet = 'I15'; bWork = 'M15'; bWork2 = 'N15' }
+    $fmtSrc = @{ hOrig = 'B3'; hWork = 'M3'; bDate = 'B15'; bText = 'E15'; bNum = 'G15'; bNet = 'I15'; bWork = 'M15'; bWork2 = 'N15' }
     $pos = @{}; $row = 1
-    foreach ($k in 'hOrig', 'hWork', 'bText', 'bNum', 'bNet', 'bWork', 'bWork2') {
+    foreach ($k in 'hOrig', 'hWork', 'bDate', 'bText', 'bNum', 'bNet', 'bWork', 'bWork2') {
         $jw.Range($fmtSrc[$k]).Copy() | Out-Null
         $tmp.Cells.Item($row, 1).PasteSpecial(-4122) | Out-Null
         $pos[$k] = $tmp.Cells.Item($row, 1); $row++
@@ -163,10 +165,10 @@ try {
     $bodyFmt = {
         param($r1, $r2)
         for ($j = 1; $j -le $nc; $j++) {
-            $kind = 'bText'; if ($j -eq $iDr -or $j -eq $iCr) { $kind = 'bNum' }
+            $kind = 'bText'; if ($heads[$j - 1] -eq '전표일자') { $kind = 'bDate' }; if ($j -eq $iDr -or $j -eq $iCr) { $kind = 'bNum' }
             $rg = $jw.Range($jw.Cells.Item($r1, 1 + $j), $jw.Cells.Item($r2, 1 + $j))
             $pos[$kind].Copy() | Out-Null; $rg.PasteSpecial(-4122) | Out-Null
-            if ($kind -eq 'bText') { $rg.NumberFormat = $colFmt[$j - 1] }
+            if ($kind -ne 'bNum') { $rg.NumberFormat = $colFmt[$j - 1] }
         }
         $rg = $jw.Range($jw.Cells.Item($r1, $colNet), $jw.Cells.Item($r2, $colNet)); $pos['bNet'].Copy() | Out-Null; $rg.PasteSpecial(-4122) | Out-Null
         $rg = $jw.Range($jw.Cells.Item($r1, $colCat), $jw.Cells.Item($r2, $colCat)); $pos['bWork'].Copy() | Out-Null; $rg.PasteSpecial(-4122) | Out-Null
