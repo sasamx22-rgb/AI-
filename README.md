@@ -17,16 +17,43 @@ claude
 Claude Code를 실행하면 이 폴더의 `CLAUDE.md`를 자동으로 읽어 비서의
 행동 규칙을 적용합니다.
 
-### 기준서·법령 조회 MCP 등록 (PC마다 한 번)
+### 기준서·법령 조회 MCP (저장소에 포함, PC마다 환경변수 한 번)
 
 에이미와 제임스는 회계위키(`accountingwiki`)와 한국법령정보(`korean-law`)
-MCP 서버로 기준서·법령을 조회합니다. 이 서버들은 **사용자 전역 설정**에
-등록하며, 저장소에는 두지 않습니다(`korean-law` 주소에 인증 값이 들어
-있어 공개 저장소에 커밋하면 안 됩니다). 그래서 **다른 PC에서 쓸 때는 그
-PC에서도 같은 방식으로 등록**해야 하며, 등록하지 않으면 두 에이전트의
-조회 도구가 동작하지 않습니다. 등록 주소와 인증 값은 각 서비스에서
-발급받아 `claude mcp add --scope user --transport http <이름> <주소>`로
-추가합니다.
+MCP 서버로 기준서·법령을 조회합니다. 서버 정의는 저장소의 `.mcp.json`에
+들어 있어 `claude mcp add`를 PC마다 할 필요가 없습니다(`.claude/settings.json`이
+두 서버를 승인해 둡니다). 다만 `korean-law` 주소에 인증 값이 들어 있어 공개
+저장소에 적을 수 없으므로, **주소는 환경변수로 받습니다.** 새 PC에서는 아래
+두 환경변수를 반드시 한 번 설정하세요(값은 기존 PC의 등록 주소를 복사하며, 이 파일이나
+저장소에는 절대 적지 않습니다). **설정하지 않으면 두 서버 모두 연결에 실패해 에이미와
+제임스가 기준서·법령을 조회하지 못합니다**(인용 근거가 모두 `미확인`이 됩니다).
+
+| 환경변수 | 내용 |
+| --- | --- |
+| `ACCOUNTINGWIKI_MCP_URL` | 회계위키 MCP 주소 |
+| `KOREAN_LAW_MCP_URL` | 한국법령정보 MCP 주소(인증 값 포함) |
+
+Windows(PowerShell)에서 사용자 환경변수로 저장합니다. 설정 후 터미널·채팅앱·
+Claude 데스크톱 앱을 새로 열어야 반영됩니다.
+
+```powershell
+setx ACCOUNTINGWIKI_MCP_URL "<주소>"
+setx KOREAN_LAW_MCP_URL "<주소>"
+```
+
+(GUI: 시작 메뉴 → "환경 변수 편집" → 사용자 변수 → 새로 만들기.)
+확인: 새 터미널에서 `claude mcp list`에 두 서버가 `Connected`로 나오면 됩니다.
+
+**예전 방식(`claude mcp add --scope user …`)으로 사용자 전역 등록만 해 둔 PC는 이
+폴더에서 동작하지 않습니다.** 같은 이름이 두 곳에 있으면 프로젝트 설정(`.mcp.json`)이
+사용자 전역 등록보다 우선하는데(Claude Code가 정한 순서라 바꿀 수 없음), 환경변수가
+없으면 프로젝트 쪽 주소가 비어 연결에 실패합니다. 전역 등록을 지워도 해결되지 않으니
+환경변수를 설정하세요. 이미 전역 등록이 있는 PC는 아래 명령으로 그 주소를 환경변수로
+옮길 수 있습니다(주소는 화면에 표시하지 않습니다).
+
+```powershell
+$j = Get-Content -Raw -Encoding UTF8 "$env:USERPROFILE\.claude.json" | ConvertFrom-Json; [Environment]::SetEnvironmentVariable('ACCOUNTINGWIKI_MCP_URL', $j.mcpServers.accountingwiki.url, 'User'); [Environment]::SetEnvironmentVariable('KOREAN_LAW_MCP_URL', $j.mcpServers.'korean-law'.url, 'User')
+```
 
 ## 사용법 (대화형, 기본값)
 

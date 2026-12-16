@@ -24,3 +24,6 @@ templates/*
 # 고객 정보가 들어갈 수 있다. 이 PC에만 두고 커밋하지 않는다(폴더 구조용 .gitkeep만 추적).
 playbooks/*
 !playbooks/.gitkeep
+
+# 이 PC에만 해당하는 Claude Code 로컬 설정 (MCP 인증 값이 들어갈 수 있어 커밋하지 않는다)
+.claude/settings.local.json
